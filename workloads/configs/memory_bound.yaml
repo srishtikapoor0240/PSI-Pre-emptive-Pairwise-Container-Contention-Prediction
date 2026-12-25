@@ -1,0 +1,11 @@
+# Memory-bound workload — stress-ng VM stressor, tuned to induce page-cache
+# eviction / reclaim pressure (the cross-resource coupling case: memory
+# pressure -> CPU stall).
+name: memory_bound
+real:
+  tool: stress-ng
+  args: ["--vm", "2", "--vm-bytes", "80%", "--vm-keep", "--timeout", "0"]
+co_location:
+  max_containers_per_host: 4
+  intensity_levels: [low, medium, high]  # maps to --vm-bytes 40%/80%/95%
+synthetic_profile_ref: memory_bound

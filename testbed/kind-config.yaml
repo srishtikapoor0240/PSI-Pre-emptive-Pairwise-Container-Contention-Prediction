@@ -1,0 +1,11 @@
+# Minimal Kind cluster config for the real testbed (Phase 1).
+# Requires a Linux host with cgroup v2 + KubeletPSI feature gate (k8s >= 1.34).
+# Not used by the synthetic pipeline — see collector/synthetic_psi_generator.py.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
+featureGates:
+  KubeletPSI: true

@@ -1,0 +1,109 @@
+# Central config — window sizes, thresholds, horizons, hyperparameters.
+# Nothing pipeline-relevant should be hardcoded in code; it belongs here.
+
+run_id: "synthetic_v1"
+
+data_source:
+  mode: "synthetic"          # "synthetic" | "real" (real requires a Linux cgroup v2 host)
+  sample_interval_s: 1.0     # PSI/latency sample cadence
+
+synthetic:
+  seed: 42
+  n_hosts: 24
+  containers_per_host: 4     # co-location intensity: how many containers share a host
+  duration_s: 5400           # per host, simulated wall-clock seconds
+  workload_mix: ["cpu_bound", "memory_bound", "mixed_service"]
+  contention_episode_rate_per_hour: 15   # how often a co-location contention episode fires
+  episode_ramp_s: [10, 16]               # PSI ramp-up duration before degradation (range);
+                                          # kept >= features.horizon_s so a genuine precursor
+                                          # signal exists in-window before every onset (see
+                                          # features.md note on this — a ramp shorter than the
+                                          # prediction horizon is an unpredictable "out of the
+                                          # blue" event by construction, not a model failure)
+  episode_duration_s: [5, 20]            # how long the episode lasts
+
+labeling:
+  psi_field: "some_avg10"                # which PSI aggregate to threshold
+  psi_percentile_threshold: 90           # calibrated percentile crossing = candidate event
+  latency_degradation_factor: 1.5        # latency > baseline * factor = confirmed degradation
+  confirm_window_s: 10                   # degradation must occur within this window after crossing
+  baseline_window_s: 60                  # trailing median window for the latency baseline
+  utilization_cross_check_max: 0.97      # if raw util already >= this, don't call it "contention"
+                                          # (it's just plain overload, not cross-container contention)
+  pair_corroboration_percentile: 85      # partner's MEAN pressure in the window must exceed its
+                                          # OWN this-percentile, or the pair attribution is dropped
+  pair_corroboration_window_s: 5         # +/- window around t_onset to look for corroboration
+
+features:
+  window_s: 20                # sliding window length (10-30s per CLAUDE.md)
+  step_s: 1                   # stride between windows
+  horizon_s: 8                # predict joint contention within next N seconds (5-10s default)
+
+model:
+  type: "lightgbm"            # "lightgbm" | "xgboost"
+  test_size: 0.2
+  val_size: 0.1
+  random_state: 42
+  lightgbm_params:
+    objective: "binary"
+    n_estimators: 400
+    learning_rate: 0.03
+    num_leaves: 15
+    max_depth: 5
+    min_child_samples: 100
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_alpha: 0.5
+    reg_lambda: 1.0
+  xgboost_params:
+    objective: "binary:logistic"
+    n_estimators: 300
+    learning_rate: 0.05
+    max_depth: 6
+
+lstm:
+  # Raw-sequence model (window_n = features.window_s / sample_interval_s), operating on
+  # BOTH containers' CPU+memory PSI + utilization + latency jointly (10 channels: 5 signals
+  # x 2 containers) — same joint-coupling requirement as the tree model, different encoder.
+  hidden_size: 32
+  num_layers: 1
+  dropout: 0.1
+  batch_size: 512
+  epochs: 6
+  lr: 0.001
+  # CPU-only training budget: cap dataset size via stratified subsampling (keep all positives,
+  # subsample negatives) rather than truncating hosts, so class balance stays informative.
+  max_train_rows: 200000
+  negative_to_positive_ratio: 8
+  max_eval_rows: 60000
+  random_state: 42
+
+baselines:
+  arima:
+    order: [2, 1, 1]
+    train_fraction: 0.7        # per-container temporal split: fit on first 70% of its own
+                                # timeline, evaluate on the last 30% (see baselines/README.md)
+    forecast_percentile: 90    # forecasted utilization above this container's own percentile
+                                # of realized utilization -> predicted contention
+    eval_stride_s: 30          # coarser than the main model's 1s stride -- see train_arima.py
+  plain_lstm:
+    hidden_size: 24
+    num_layers: 1
+    batch_size: 512
+    epochs: 6
+    lr: 0.001
+    max_train_rows: 200000
+    negative_to_positive_ratio: 8
+
+ablation:
+  variants: ["joint", "cpu_only", "mem_only"]
+
+serving:
+  latency_budget_ms: 20
+
+paths:
+  raw_dir: "data/raw"
+  labeled_dir: "data/labeled"
+  features_dir: "data/features"
+  models_dir: "data/models"
+  eval_dir: "data/eval"

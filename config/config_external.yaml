@@ -1,0 +1,121 @@
+# Config for running the SAME pipeline (labeling -> features -> models) against the
+# external Alibaba 2018 trace sample instead of the synthetic generator. Only the
+# cadence/window/horizon values change (native sampling here is ~300s, not 1s) — no
+# pipeline code changes, which is the point: config-driven, not hardcoded (CLAUDE.md
+# Section 9). See collector/external_trace_adapter.py and data/external/README.md.
+
+run_id: "alibaba_2018_sample"
+
+data_source:
+  mode: "external"
+  sample_interval_s: 300     # native resample cadence for this trace (see `external:` below)
+
+external:
+  resample_interval_s: 300   # regular grid spacing; real median gap in the raw sample is ~440s
+  max_gap_s: 3600             # nearest-preceding-sample tolerance; beyond this, drop (no fabrication)
+  min_containers_per_machine: 2
+  max_machines: 300           # cap for runtime; more candidates available in the larger fetched sample
+  psi_knee_percentile: 85     # pseudo-PSI ramps from 0 above this PERCENTILE OF THE OBSERVED
+                               # utilization distribution, calibrated separately per resource
+                               # (cpu/mem have very different real operating ranges in this
+                               # trace -- see external_trace_adapter.py's _resource_knees())
+  cpi_latency_scale: 1.0      # latency_ms = cpi * this; unitless proxy, scale doesn't affect the
+                               # ratio-based labeling logic (see external_trace_adapter.py docstring)
+
+labeling:
+  psi_field: "some_avg10"
+  psi_percentile_threshold: 90
+  latency_degradation_factor: 1.5
+  confirm_window_s: 900        # 3 samples at 300s cadence
+  baseline_window_s: 3600      # 12 samples (~1h) -- was silently 5h before this was made configurable
+  # Effectively disabled (1.5 * 100% can never be reached by a 0-100 utilization metric).
+  # mem_util_percent in this trace sits above 97% for the large majority of ALL samples --
+  # it appears normalized against each container's own memory REQUEST, not free host
+  # capacity (a well-known property of Alibaba's Sigma scheduler traces: services are
+  # commonly sized to run near-full on their own request). The main synthetic pipeline's
+  # cross-check assumes a host-level "is this container just plain busy" signal; that
+  # assumption doesn't hold for this column here, so applying it at 0.97 discarded every
+  # single memory-resource crossing as "just overload" -- verified empirically (0 memory
+  # onsets survived across the whole sample with the check enabled, vs. 18+ once relaxed).
+  utilization_cross_check_max: 1.5
+  pair_corroboration_percentile: 85
+  pair_corroboration_window_s: 900
+
+features:
+  window_s: 1800               # 6 samples at 300s cadence (~30 min)
+  step_s: 300                  # one step per real sample; no data between grid points
+  horizon_s: 900                # 3 samples (~15 min) -- proportionally same "3 samples ahead"
+                                 # structure as the main config's horizon_s=8 at 1s cadence
+  max_pairs_per_host: 5         # this trace averages ~14 containers/host (C(14,2)=91 pairs) vs.
+                                 # the synthetic testbed's controlled ~4 (C(4,2)=6) -- uncapped,
+                                 # build_features.py tried to materialize ~56M rows and OOM'd on
+                                 # this dev box. Capped at roughly the synthetic pair count per
+                                 # host; pairs with a corroborated event (see
+                                 # features/build_features.py::_select_pairs) are always kept
+                                 # first, so this only trims negative-pair diversity, never drops
+                                 # a real positive label.
+  pair_sample_seed: 42
+
+model:
+  type: "lightgbm"
+  test_size: 0.2
+  val_size: 0.1
+  random_state: 42
+  lightgbm_params:
+    objective: "binary"
+    n_estimators: 300
+    learning_rate: 0.05
+    num_leaves: 15
+    max_depth: 5
+    min_child_samples: 20   # lower than the main config's 100 -- this dataset is much smaller
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_alpha: 0.5
+    reg_lambda: 1.0
+
+lstm:
+  # Raw-sequence model, same joint-coupling shape as the main config's lstm block but sized
+  # for this trace: window_n = window_s/sample_interval_s = 1800/300 = 6 (vs. 20 for
+  # synthetic), and far fewer positives overall (positive rate ~0.0006 on ~3.18M feature
+  # rows -- see docs/evaluation_report.md), so max_train_rows/max_eval_rows can stay small
+  # without truncating any real positive.
+  hidden_size: 24
+  num_layers: 1
+  dropout: 0.1
+  batch_size: 256
+  epochs: 6
+  lr: 0.001
+  max_train_rows: 60000
+  negative_to_positive_ratio: 8
+  max_eval_rows: 20000
+  random_state: 42
+
+baselines:
+  arima:
+    order: [2, 1, 1]
+    train_fraction: 0.7
+    forecast_percentile: 90
+    eval_stride_s: 900          # 3 samples at this trace's 300s cadence (vs. 30s/30 samples
+                                  # for the 1s-cadence synthetic config) -- finer than the
+                                  # native 300s sampling isn't meaningful here.
+  plain_lstm:
+    hidden_size: 16
+    num_layers: 1
+    batch_size: 256
+    epochs: 6
+    lr: 0.001
+    max_train_rows: 60000
+    negative_to_positive_ratio: 8
+
+ablation:
+  variants: ["joint", "cpu_only", "mem_only"]
+
+serving:
+  latency_budget_ms: 20
+
+paths:
+  raw_dir: "data/external"
+  labeled_dir: "data/external/labeled"
+  features_dir: "data/external/features"
+  models_dir: "data/external/models"
+  eval_dir: "data/external/eval"

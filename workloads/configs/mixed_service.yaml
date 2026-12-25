@@ -1,0 +1,12 @@
+# Mixed real-service workload — Nginx + Redis + MySQL under sysbench load,
+# for a latency-sensitive application signal (not just synthetic CPU/VM churn).
+name: mixed_service
+real:
+  services: ["nginx", "redis", "mysql"]
+  load_tool: sysbench
+  args: ["--threads=4", "--time=0"]
+  manifests_dir: workloads/services/
+co_location:
+  max_containers_per_host: 4
+  intensity_levels: [low, medium, high]  # maps to sysbench --threads 2/4/8
+synthetic_profile_ref: mixed_service

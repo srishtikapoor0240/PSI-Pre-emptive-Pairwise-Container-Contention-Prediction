@@ -1,0 +1,9 @@
+# CPU-bound workload — stress-ng CPU stressor on the real testbed.
+name: cpu_bound
+real:
+  tool: stress-ng
+  args: ["--cpu", "2", "--cpu-load", "60", "--timeout", "0"]  # runs until killed
+co_location:
+  max_containers_per_host: 4
+  intensity_levels: [low, medium, high]  # maps to --cpu-load 30/60/90
+synthetic_profile_ref: cpu_bound  # matches collector/synthetic_psi_generator.py BASELINE_PROFILES key
